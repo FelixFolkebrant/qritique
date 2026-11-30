@@ -77,4 +77,20 @@ describe('feedback export', () => {
     expect(isSession({ ...emptySession(), version: 100 })).toBe(false);
     expect(isSession({ ...emptySession(), activeGroupId: 'missing' })).toBe(false);
   });
+  it('validates persisted panel anchors while accepting existing unanchored marks', () => {
+    const session = emptySession();
+    const annotation = {
+      id: 'box',
+      groupId: session.activeGroupId,
+      tool: 'box',
+      points: [],
+      size: 24,
+      bounds: { x: 20, y: 30, width: 100, height: 50 },
+    };
+    const saved = (anchor?: unknown) => ({ ...session, annotations: [{ ...annotation, anchor }] });
+    expect(isSession(saved())).toBe(true);
+    expect(isSession(saved({ selector: '#panel', origin: { x: 0, y: -100 } }))).toBe(true);
+    expect(isSession(saved({ selector: '#panel' }))).toBe(false);
+    expect(isSession(saved({ selector: '#panel', origin: { x: 0, y: Infinity } }))).toBe(false);
+  });
 });

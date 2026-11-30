@@ -1,5 +1,6 @@
 import { ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { anchorAt, annotationPoint, resolveAnnotation } from '../lib/anchors';
 import type { Bridge } from '../lib/bridge';
 import { capturePage } from '../lib/capture';
 import {
@@ -28,10 +29,12 @@ import {
   shortcutActions,
   shortcutFromEvent,
 } from '../lib/keybindings';
+import { scrollPageAt } from '../lib/scroll';
 import { newNumberGroup, normalizeSession } from '../lib/session';
 import type { Theme } from '../lib/theme';
 import {
   type Annotation,
+  type AnnotationSnapshot,
   defaultPalette,
   type ExportScope,
   type Group,
@@ -201,7 +204,7 @@ export function App({ host, bridge, initial, onClose }: Props) {
     setSelectedId(null);
     setGroupMenu(false);
   };
-  const commit = (annotation: Annotation) => {
+  const commit = ({ clip: _clip, ...annotation }: AnnotationSnapshot) => {
     latestGroupId.current = annotation.groupId;
     setNoteGroupId(null);
     update((s) => {
@@ -391,14 +394,11 @@ export function App({ host, bridge, initial, onClose }: Props) {
     setViewport((v) => ({ ...v, revision: v.revision + 1 }));
   }, [session.annotations]);
 
-  const freshAnnotations = session.annotations.map((a) => {
-    if (!a.element) return a;
-    const element = resolveElement(a.element.selector);
-    return element ? { ...a, bounds: elementBounds(element) } : a;
-  });
+  const freshAnnotations = session.annotations.map(resolveAnnotation);
+  const freshDraft = draft && resolveAnnotation(draft);
   const visibleAnnotations = freshAnnotations.filter((a) => !hiddenIds.has(a.id));
   const selectedAnnotation = visibleAnnotations.find((a) => a.id === selectedId);
-  const selected = selectedAnnotation && draft?.id === selectedId ? draft : selectedAnnotation;
+  const selected = selectedAnnotation && draft?.id === selectedId ? freshDraft : selectedAnnotation;
   const selectedGroup = session.groups.find((g) => g.id === selected?.groupId);
   const markedGroupIds = new Set(session.annotations.map((annotation) => annotation.groupId));
   const visibleGroups = session.groups.filter(
@@ -420,6 +420,7 @@ export function App({ host, bridge, initial, onClose }: Props) {
     bounds: boundsOf([point]),
     size,
     orientation,
+    anchor: nextTool === 'element' || nextTool === 'move' ? undefined : anchorAt(point, host),
   });
   const updateHovered = useCallback((element: HTMLElement | null) => {
     hoveredRef.current = element;
@@ -491,7 +492,8 @@ export function App({ host, bridge, initial, onClose }: Props) {
     if (tool === 'polygon') {
       const current = draftRef.current;
       if (current?.tool === 'polygon') {
-        if (current.points.length >= 3 && distance(point, current.points[0]!) < 10) {
+        const polygonPoint = annotationPoint(current, point);
+        if (current.points.length >= 3 && distance(polygonPoint, current.points[0]!) < 10) {
           finishPolygon();
           return;
         }
@@ -499,7 +501,7 @@ export function App({ host, bridge, initial, onClose }: Props) {
           finishPolygon();
           return;
         }
-        const points = [...current.points, point];
+        const points = [...current.points, polygonPoint];
         setDraft({ ...current, points, bounds: boundsOf(points) });
       } else {
         setSelectedId(null);
@@ -519,6 +521,7 @@ export function App({ host, bridge, initial, onClose }: Props) {
     setCursor(point);
     const current = gesture.current;
     if (current) {
+      const point = annotationPoint(current.annotation, toDocument(event));
       const delta = { x: point.x - current.start.x, y: point.y - current.start.y };
       if (current.element && current.baseDelta) {
         const total = { x: current.baseDelta.x + delta.x, y: current.baseDelta.y + delta.y };
@@ -817,6 +820,10 @@ export function App({ host, bridge, initial, onClose }: Props) {
         event.preventDefault();
         event.stopImmediatePropagation();
         setSize((n) => clamp(n + (event.deltaY < 0 ? 2 : -2), 2, 140));
+        return;
+      }
+      if (!event.ctrlKey && layer.current && event.composedPath().includes(layer.current)) {
+        if (scrollPageAt(event, host)) event.preventDefault();
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -825,7 +832,7 @@ export function App({ host, bridge, initial, onClose }: Props) {
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('wheel', onWheel, true);
     };
-  }, [update, updateHovered]);
+  }, [host, update, updateHovered]);
 
   const hoverBounds = hovered?.isConnected ? elementBounds(hovered) : null;
   return (
@@ -904,26 +911,30 @@ export function App({ host, bridge, initial, onClose }: Props) {
                   />
                 ) : null;
               })}
-            {draft && (
+            {freshDraft && (
               <Mark
-                annotation={draft}
+                annotation={freshDraft}
                 selected={tool === 'select'}
-                group={session.groups.find((g) => g.id === draft.groupId) ?? activeGroup}
-                dimmed={draft.groupId !== activeGroup.id}
+                group={session.groups.find((g) => g.id === freshDraft.groupId) ?? activeGroup}
+                dimmed={freshDraft.groupId !== activeGroup.id}
               />
             )}
-            {draft?.tool === 'polygon' && (
+            {freshDraft?.tool === 'polygon' && (
               <>
                 {cursor && (
                   <path
-                    d={pathOf([draft.points[draft.points.length - 1]!, cursor, draft.points[0]!])}
+                    d={pathOf([
+                      freshDraft.points[freshDraft.points.length - 1]!,
+                      cursor,
+                      freshDraft.points[0]!,
+                    ])}
                     fill="none"
                     stroke={activeGroup.color}
                     strokeWidth="1"
                     strokeDasharray="4 3"
                   />
                 )}
-                {draft.points.map((p, i) => (
+                {freshDraft.points.map((p, i) => (
                   <circle
                     key={`${p.x}-${p.y}`}
                     cx={p.x}

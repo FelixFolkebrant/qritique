@@ -1,5 +1,5 @@
 import { brushPath, pathOf } from './geometry';
-import type { Annotation, ExportScope, Group, Session } from './types';
+import type { AnnotationSnapshot, ExportScope, Group, Session } from './types';
 
 export function inScope(group: Group, scope: ExportScope): boolean {
   return scope === 'all' || scope.includes(group.id);
@@ -52,10 +52,16 @@ export function buildPrompt(
 
 export function drawAnnotation(
   ctx: CanvasRenderingContext2D,
-  annotation: Annotation,
+  annotation: AnnotationSnapshot,
   group: Group,
 ) {
   ctx.save();
+  if (annotation.clip) {
+    const { x, y, width, height } = annotation.clip;
+    ctx.beginPath();
+    ctx.rect(x, y, width, height);
+    ctx.clip();
+  }
   ctx.strokeStyle = group.color;
   ctx.fillStyle = group.color;
   ctx.lineWidth = 1.25;
@@ -126,7 +132,7 @@ export function drawAnnotation(
 
 export async function composeImage(
   dataUrl: string,
-  annotations: Annotation[],
+  annotations: AnnotationSnapshot[],
   groups: Group[],
   viewport: { width: number; height: number; x: number; y: number },
   scope: ExportScope,

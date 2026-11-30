@@ -56,7 +56,7 @@ Click the extension icon or press **Alt+Shift+Q** to open qritique. Choose a too
 
 Images include the selected marks with 48 pixels of surrounding context. Distant sections are stacked in reading order with a small gap; overlapping sections are combined. Nearby marks share viewport screenshots, and unmarked gaps are skipped. Move annotations include both the original and proposed positions. Mark an area before exporting an image; notes can be copied without marks.
 
-Capture briefly scrolls to the selected sections and restores your position afterward. Keep the annotated tab active during export. Pages that change while being captured may need another attempt.
+Capture automatically scrolls the page and inner panels to the selected sections, stitches marks larger than the visible area, and restores all scroll positions afterward. Keep the annotated tab active during export. Pages that change while being captured may need another attempt.
 
 Shortcuts can be changed in settings. Browser-internal and extension-store pages cannot be annotated.
 

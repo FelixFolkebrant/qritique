@@ -8,6 +8,28 @@ async function drawBox(page: Page, start = { x: 75, y: 150 }, end = { x: 400, y:
   await page.mouse.up();
 }
 
+async function addScrollPanel(page: Page) {
+  await page.evaluate(() => {
+    const panel = document.createElement('div');
+    panel.id = 'scroll-panel';
+    Object.assign(panel.style, {
+      position: 'fixed',
+      left: '50px',
+      top: '100px',
+      width: '500px',
+      height: '400px',
+      overflow: 'auto',
+      background: 'white',
+    });
+    const content = document.createElement('div');
+    Object.assign(content.style, { width: '1200px', height: '1200px' });
+    content.textContent = 'Scrollable page content';
+    panel.append(content);
+    document.body.append(panel);
+  });
+  return page.locator('#scroll-panel');
+}
+
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('toolbar', { name: 'Annotation tools' })).toBeVisible();
@@ -89,6 +111,165 @@ test('box marks stay anchored on scroll, save with notes, and support undo and d
   await page.waitForTimeout(350);
   await page.reload();
   await expect(marks(page)).toHaveCount(1);
+});
+
+for (const locked of [false, true]) {
+  test(`scrolls page containers with the document ${locked ? 'locked' : 'scrollable'}`, async ({
+    page,
+  }) => {
+    const panel = await addScrollPanel(page);
+    if (locked) {
+      await page.evaluate(() => {
+        document.documentElement.style.overflow = 'hidden';
+      });
+    }
+    await page.mouse.move(200, 200);
+    await page.mouse.wheel(0, 300);
+    await expect.poll(() => panel.evaluate((el) => el.scrollTop)).toBe(300);
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    await page.mouse.wheel(200, 0);
+    await expect.poll(() => panel.evaluate((el) => el.scrollLeft)).toBe(200);
+    await page.keyboard.down('Shift');
+    await page.mouse.wheel(0, 100);
+    await page.keyboard.up('Shift');
+    await expect.poll(() => panel.evaluate((el) => el.scrollLeft)).toBe(300);
+    await page.getByRole('button', { name: 'Pencil', exact: true }).click();
+    await page.mouse.move(200, 200);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -100);
+    await page.keyboard.up('Control');
+    expect(await panel.evaluate((el) => el.scrollTop)).toBe(300);
+    await page.mouse.wheel(0, -100);
+    await expect.poll(() => panel.evaluate((el) => el.scrollTop)).toBe(200);
+    if (locked) {
+      await page.mouse.wheel(0, 1000);
+      await expect.poll(() => panel.evaluate((el) => el.scrollTop)).toBe(800);
+      expect(await page.evaluate(() => scrollY)).toBe(0);
+    }
+  });
+}
+
+test('respects page scroll containment and chains to the document at container edges', async ({
+  page,
+}) => {
+  const panel = await addScrollPanel(page);
+  await panel.evaluate((el) => {
+    el.style.overscrollBehavior = 'contain';
+    el.scrollTop = el.scrollHeight;
+  });
+  await page.mouse.move(200, 200);
+  await page.mouse.wheel(0, 300);
+  await page.mouse.wheel(100, 0);
+  await expect.poll(() => panel.evaluate((el) => el.scrollLeft)).toBe(100);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await panel.evaluate((el) => {
+    el.style.overscrollBehavior = 'auto';
+    el.scrollTop = 700;
+  });
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => panel.evaluate((el) => el.scrollTop)).toBe(800);
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(200);
+});
+
+test('chains scrolling through nested page containers', async ({ page }) => {
+  const panel = await addScrollPanel(page);
+  await panel.evaluate((el) => {
+    const content = el.firstElementChild as HTMLElement;
+    content.style.position = 'relative';
+    const nested = document.createElement('div');
+    nested.id = 'nested-scroll-panel';
+    Object.assign(nested.style, { width: '400px', height: '250px', overflow: 'auto' });
+    const child = document.createElement('div');
+    child.style.height = '600px';
+    nested.append(child);
+    content.prepend(nested);
+  });
+  await page.mouse.move(200, 200);
+  await page.mouse.wheel(0, 500);
+  await expect
+    .poll(() => page.locator('#nested-scroll-panel').evaluate((el) => el.scrollTop))
+    .toBe(350);
+  await expect.poll(() => panel.evaluate((el) => el.scrollTop)).toBe(150);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+});
+
+test('drawn marks follow panel content and remain editable after scrolling and reload', async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    document.documentElement.style.overflow = 'hidden';
+  });
+  const panel = await addScrollPanel(page);
+  await panel.evaluate((el) => {
+    el.scrollTop = 100;
+    el.scrollLeft = 100;
+  });
+  await drawBox(page, { x: 150, y: 280 }, { x: 350, y: 360 });
+  const box = marks(page).first().locator('rect').first();
+  await page.mouse.move(250, 300);
+  await page.mouse.wheel(50, 80);
+  await expect.poll(() => panel.evaluate((el) => el.scrollTop)).toBe(180);
+  await expect(box).toHaveAttribute('x', '100');
+  await expect(box).toHaveAttribute('y', '200');
+  await page.getByRole('button', { name: 'Selector', exact: true }).click();
+  await drawBox(page, { x: 200, y: 240 }, { x: 220, y: 260 });
+  await expect(box).toHaveAttribute('x', '120');
+  await expect(box).toHaveAttribute('y', '220');
+  await page.keyboard.press('Control+z');
+  await expect(box).toHaveAttribute('x', '100');
+  await expect(box).toHaveAttribute('y', '200');
+  await page.waitForTimeout(350);
+  await page.reload();
+  await addScrollPanel(page);
+  await page.mouse.move(200, 200);
+  await page.mouse.wheel(150, 180);
+  await expect(box).toHaveAttribute('x', '100');
+  await expect(box).toHaveAttribute('y', '200');
+});
+
+test('marks follow nested scrolling and stay clipped to their panel', async ({ page }) => {
+  const panel = await addScrollPanel(page);
+  await panel.evaluate((el) => {
+    const content = el.firstElementChild as HTMLElement;
+    const nested = document.createElement('div');
+    nested.id = 'nested-scroll-panel';
+    Object.assign(nested.style, { width: '400px', height: '250px', overflow: 'auto' });
+    const child = document.createElement('div');
+    child.style.height = '600px';
+    nested.append(child);
+    content.prepend(nested);
+  });
+  await drawBox(page, { x: 100, y: 200 }, { x: 300, y: 280 });
+  await page.locator('#nested-scroll-panel').evaluate((el) => {
+    el.scrollTop = 30;
+  });
+  await panel.evaluate((el) => {
+    el.scrollTop = 40;
+  });
+  const mark = marks(page).first();
+  await expect(mark.locator('rect').first()).toHaveAttribute('y', '130');
+  await expect(mark.locator('clipPath rect')).toHaveAttribute('y', '100');
+  await panel.evaluate((el) => {
+    el.scrollTop = 120;
+  });
+  await expect(mark.locator('rect').first()).toHaveAttribute('y', '50');
+  await page.getByRole('button', { name: 'Selector', exact: true }).click();
+  await page.mouse.click(200, 80);
+  await expect(page.locator('.selection-actions')).toHaveCount(0);
+});
+
+test('a draft follows panel scrolling while drawing', async ({ page }) => {
+  await addScrollPanel(page);
+  await page.mouse.move(200, 300);
+  await page.mouse.down();
+  await page.mouse.move(300, 380);
+  await page.mouse.wheel(0, 80);
+  const box = marks(page).first().locator('rect').first();
+  await expect(box).toHaveAttribute('y', '220');
+  await page.mouse.move(350, 400);
+  await page.mouse.up();
+  await expect(box).toHaveAttribute('y', '220');
+  await expect(box).toHaveAttribute('height', '180');
 });
 
 test('keeps color notes available without markings', async ({ page }) => {
