@@ -85,5 +85,8 @@ pnpm build:all
 
 Built with React, TypeScript, and WXT. Git hooks are installed with dependencies; push checks run typechecking and tests.
 
+Chrome promotional tiles are in [docs/store](docs/store). Run `node scripts/render-promo-tiles.mjs`
+to regenerate the 440 × 280 and 1400 × 560 PNGs and editable SVGs using the packaged logo.
+
 Licensed under [MIT](LICENSE). Bundled component licenses are included in
 `public/THIRD_PARTY_NOTICES.txt`; update those notices when changing shipped dependencies.
