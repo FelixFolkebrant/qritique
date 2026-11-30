@@ -14,6 +14,16 @@ const mark = (bounds: Bounds, extra: Partial<Annotation> = {}): Annotation => ({
 });
 
 describe('marked image bounds', () => {
+  it('captures only the visible part of panel marks and rejects fully clipped marks', () => {
+    const annotation = {
+      ...mark({ x: 70, y: 50, width: 200, height: 150 }),
+      clip: { x: 50, y: 100, width: 500, height: 400 },
+    };
+    expect(captureBounds([annotation], page)).toEqual({ x: 22, y: 52, width: 296, height: 196 });
+    expect(() =>
+      captureBounds([{ ...annotation, bounds: { ...annotation.bounds, y: -200 } }], page),
+    ).toThrow('Scroll the marked panel content into view');
+  });
   it('includes context around distant marks without including the whole page', () => {
     expect(
       captureBounds(

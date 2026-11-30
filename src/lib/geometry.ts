@@ -1,4 +1,4 @@
-import type { Annotation, Bounds, Point } from './types';
+import type { Annotation, AnnotationSnapshot, Bounds, Point } from './types';
 
 export const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value));
@@ -74,7 +74,21 @@ function segmentDistance(p: Point, a: Point, b: Point): number {
   return distance(p, { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
 }
 
-export function hitTest(annotation: Annotation, point: Point): boolean {
+function insideClip(annotation: AnnotationSnapshot, point: Point): boolean {
+  const clip = annotation.clip;
+  return (
+    !clip ||
+    (point.x >= clip.x &&
+      point.x <= clip.x + clip.width &&
+      point.y >= clip.y &&
+      point.y <= clip.y + clip.height &&
+      clip.width > 0 &&
+      clip.height > 0)
+  );
+}
+
+export function hitTest(annotation: AnnotationSnapshot, point: Point): boolean {
+  if (!insideClip(annotation, point)) return false;
   const { x, y, width, height } = annotation.bounds;
   if (point.x < x - 6 || point.x > x + width + 6 || point.y < y - 6 || point.y > y + height + 6)
     return false;
@@ -101,7 +115,8 @@ export function translateAnnotation(annotation: Annotation, delta: Point): Annot
 
 export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
-export function resizeHandleAt(annotation: Annotation, point: Point): ResizeHandle | null {
+export function resizeHandleAt(annotation: AnnotationSnapshot, point: Point): ResizeHandle | null {
+  if (!insideClip(annotation, point)) return null;
   if (annotation.tool !== 'box' || annotation.element) return null;
   const { x, y, width, height } = annotation.bounds;
   const left = Math.abs(point.x - x) <= 6;

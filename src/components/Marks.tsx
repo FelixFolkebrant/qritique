@@ -1,5 +1,6 @@
+import { useId } from 'react';
 import { brushPath, pathOf } from '../lib/geometry';
-import type { Annotation, Group } from '../lib/types';
+import type { AnnotationSnapshot, Group } from '../lib/types';
 
 export function Mark({
   annotation: a,
@@ -7,11 +8,12 @@ export function Mark({
   selected = false,
   dimmed = false,
 }: {
-  annotation: Annotation;
+  annotation: AnnotationSnapshot;
   group: Group;
   selected?: boolean;
   dimmed?: boolean;
 }) {
+  const clipId = useId();
   const { x, y, width, height } = a.bounds;
   const color = group.color;
   const common = {
@@ -22,7 +24,11 @@ export function Mark({
     strokeOpacity: 0.85,
   };
   return (
-    <g data-annotation-id={a.id} opacity={dimmed ? 0.35 : 1}>
+    <g
+      data-annotation-id={a.id}
+      opacity={dimmed ? 0.35 : 1}
+      clipPath={a.clip ? `url(#${clipId})` : undefined}
+    >
       {a.tool === 'polygon' ? (
         <path d={pathOf(a.points, true)} {...common} />
       ) : a.tool === 'pencil' ? (
@@ -126,6 +132,13 @@ export function Mark({
             strokeWidth="1"
           />
         ))}
+      {a.clip && (
+        <defs>
+          <clipPath id={clipId}>
+            <rect {...a.clip} />
+          </clipPath>
+        </defs>
+      )}
     </g>
   );
 }

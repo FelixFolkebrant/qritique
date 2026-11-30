@@ -27,6 +27,9 @@ async function launchExtension(deviceScaleFactor = 1) {
     ],
     viewport: null,
   });
+  await context.route('**/tests/fixture.html*', (route) =>
+    route.fulfill({ path: path.resolve('tests/fixture.html'), contentType: 'text/html' }),
+  );
   return { temp, context };
 }
 
@@ -595,3 +598,278 @@ test('installed overlay protects notes and ignores synthetic page actions', asyn
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+for (const scroll of [80, 700]) {
+  test(`installed Chrome build exports panel marks after scrolling ${scroll}px`, async ({
+    browserName,
+    baseURL,
+  }) => {
+    test.skip(browserName !== 'chromium', 'Uses the Chromium extension runtime.');
+    const { temp, context } = await launchExtension();
+    try {
+      const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+      const page = await context.newPage();
+      const url = new URL('/tests/fixture.html', baseURL).href;
+      await page.goto(url);
+      await page.evaluate(() => {
+        document.documentElement.style.overflow = 'hidden';
+        const panel = document.querySelector<HTMLElement>('#first')!;
+        Object.assign(panel.style, {
+          position: 'fixed',
+          height: '400px',
+          padding: '0',
+          overflow: 'auto',
+          background: 'white',
+        });
+        panel.innerHTML = '<div style="height:1200px"></div>';
+      });
+      await worker.evaluate(async (url) => {
+        const [tab] = await chrome.tabs.query({ url });
+        await chrome.scripting.executeScript({
+          target: { tabId: tab!.id! },
+          files: ['/content-scripts/annotate.js'],
+        });
+      }, url);
+      await expect(page.getByRole('toolbar')).toBeVisible();
+      await page.mouse.move(100, 250);
+      await page.mouse.down();
+      await page.mouse.move(300, 330, { steps: 8 });
+      await page.mouse.up();
+      await page.mouse.wheel(0, scroll);
+      await expect(page.locator('[data-annotation-id] rect').first()).toHaveAttribute(
+        'y',
+        String(250 - scroll),
+      );
+      await page.getByRole('button', { name: 'Export', exact: true }).click();
+      const downloadPromise = page.waitForEvent('download');
+      await page.getByRole('menuitem', { name: 'Copy image' }).click({ modifiers: ['Shift'] });
+      const download = await downloadPromise;
+      const bytes = await readFile((await download.path())!);
+      const pixels = await page.evaluate(
+        async (src) => {
+          const image = new Image();
+          image.src = src;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = image.width;
+          canvas.height = image.height;
+          const ctx = canvas.getContext('2d')!;
+          ctx.drawImage(image, 0, 0);
+          return {
+            width: image.width,
+            height: image.height,
+            mark: [...ctx.getImageData(68, 68, 1, 1).data],
+            background: [...ctx.getImageData(5, 5, 1, 1).data],
+          };
+        },
+        `data:image/png;base64,${bytes.toString('base64')}`,
+      );
+      expect(pixels.width).toBe(296);
+      expect(pixels.height).toBe(176);
+      expect(pixels.mark[2]!).toBeGreaterThan(pixels.mark[0]!);
+      expect(pixels.background.slice(0, 3)).toEqual([255, 255, 255]);
+      expect(await page.locator('#first').evaluate((el) => el.scrollTop)).toBe(scroll);
+    } finally {
+      await context.close();
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const nested of [false, true]) {
+  test(`stitches large panel marks in both axes${nested ? ' through nested panels' : ''} and restores scrolling after failure`, async ({
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'Uses the Chromium extension runtime.');
+    test.setTimeout(60000);
+    const { temp, context } = await launchExtension(nested ? 2 : 1);
+    try {
+      const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+      const page = await context.newPage();
+      await page.goto('http://localhost:5173/tests/fixture.html');
+      const geometry = await page.evaluate((nested) => {
+        const panel = document.querySelector<HTMLElement>('#first')!;
+        Object.assign(panel.style, {
+          width: '500px',
+          height: '300px',
+          padding: '0',
+          overflow: 'auto',
+          border: '4px solid black',
+          background: 'white',
+          scrollBehavior: 'smooth',
+          scrollSnapType: 'both mandatory',
+        });
+        panel.innerHTML =
+          '<div style="position:relative;width:1200px;height:1600px;background:linear-gradient(to bottom, #ffffff 400px, #80c0ff 400px, #80c0ff 800px, #c0ff80 800px)"><div style="position:absolute;left:600px;top:0;width:600px;height:1600px;background:#ff8040"></div></div>';
+        if (nested) {
+          const wrapper = document.createElement('div');
+          wrapper.id = 'outer-panel';
+          Object.assign(wrapper.style, {
+            position: 'absolute',
+            top: '500px',
+            left: '100px',
+            width: '550px',
+            height: '350px',
+            overflow: 'auto',
+            border: '3px solid black',
+          });
+          const content = document.createElement('div');
+          Object.assign(content.style, { position: 'relative', width: '1400px', height: '1800px' });
+          panel.before(wrapper);
+          wrapper.append(content);
+          content.append(panel);
+          panel.style.left = '200px';
+          panel.style.top = '200px';
+        }
+        if (!nested) {
+          const second = document.createElement('div');
+          second.id = 'second-panel';
+          Object.assign(second.style, {
+            position: 'fixed',
+            left: '700px',
+            top: '500px',
+            width: '300px',
+            height: '200px',
+            overflow: 'auto',
+          });
+          second.innerHTML = '<div style="height:1200px;background:#d080ff"></div>';
+          document.body.append(second);
+        }
+        const rect = panel.getBoundingClientRect();
+        return { x: rect.x + scrollX, y: rect.y + scrollY, border: panel.clientLeft };
+      }, nested);
+      const session = emptySession();
+      session.annotations.push({
+        id: 'large-panel',
+        groupId: 'teal',
+        tool: 'box',
+        points: [],
+        size: 24,
+        bounds: {
+          x: geometry.x + geometry.border + 100,
+          y: geometry.y + geometry.border + 100,
+          width: 650,
+          height: 650,
+        },
+        anchor: { selector: '#first', origin: { x: geometry.x, y: geometry.y } },
+      });
+      if (!nested) {
+        session.annotations.push(
+          {
+            id: 'second-panel-mark',
+            groupId: 'red',
+            tool: 'box',
+            points: [],
+            size: 24,
+            bounds: { x: 800, y: 1000, width: 100, height: 50 },
+            anchor: { selector: '#second-panel', origin: { x: 700, y: 500 } },
+          },
+          {
+            id: 'document-mark',
+            groupId: 'green',
+            tool: 'box',
+            points: [],
+            size: 24,
+            bounds: { x: 70, y: 2000, width: 100, height: 50 },
+          },
+        );
+      }
+      await page
+        .locator('#first')
+        .evaluate((el) => el.scrollTo({ left: 600, top: 1000, behavior: 'instant' }));
+      if (nested) {
+        await page.locator('#outer-panel').evaluate((el) => el.scrollTo(700, 1200));
+        await page.evaluate(() => scrollTo(0, 1000));
+      }
+      const originalScroll = await page.evaluate(() => [scrollX, scrollY]);
+      await worker.evaluate(async (session) => {
+        await chrome.storage.local.set({
+          'qritique:http://localhost:5173/tests/fixture.html': session,
+        });
+        const [tab] = await chrome.tabs.query({ active: true });
+        await chrome.scripting.executeScript({
+          target: { tabId: tab!.id! },
+          files: ['/content-scripts/annotate.js'],
+        });
+        const capture = chrome.tabs.captureVisibleTab;
+        chrome.tabs.captureVisibleTab = (() => {
+          chrome.tabs.captureVisibleTab = capture;
+          throw new Error('Capture canceled');
+        }) as typeof capture;
+      }, session);
+      await page.getByRole('button', { name: 'Export', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Copy image' }).click();
+      await expect(page.getByRole('status')).toContainText('Capture canceled');
+      const assertRestored = async () => {
+        expect(
+          await page.locator('#first').evaluate((el) => [el.scrollLeft, el.scrollTop]),
+        ).toEqual([600, 1000]);
+        if (nested)
+          expect(
+            await page.locator('#outer-panel').evaluate((el) => [el.scrollLeft, el.scrollTop]),
+          ).toEqual([700, 1200]);
+        expect(await page.evaluate(() => [scrollX, scrollY])).toEqual(originalScroll);
+        if (!nested)
+          expect(await page.locator('#second-panel').evaluate((el) => el.scrollTop)).toBe(0);
+        expect(
+          await page.locator('#first').evaluate((el) => (el as HTMLElement).style.scrollSnapType),
+        ).toBe('both mandatory');
+        await expect(page.getByRole('toolbar')).toBeVisible();
+        await expect(page.locator('header')).toBeVisible();
+      };
+      await assertRestored();
+      await page.getByRole('button', { name: 'Export', exact: true }).click();
+      const downloadPromise = page.waitForEvent('download');
+      await page.getByRole('menuitem', { name: 'Copy image' }).click({ modifiers: ['Shift'] });
+      const download = await downloadPromise;
+      await download.saveAs(test.info().outputPath('panel-export.png'));
+      const bytes = await readFile((await download.path())!);
+      const pixels = await page.evaluate(
+        async ({ src, scale }) => {
+          const image = new Image();
+          image.src = src;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = image.width;
+          canvas.height = image.height;
+          const ctx = canvas.getContext('2d')!;
+          ctx.drawImage(image, 0, 0);
+          const pixel = (x: number, y: number) =>
+            [...ctx.getImageData(x * scale, y * scale, 1, 1).data].slice(0, 3);
+          return {
+            width: image.width,
+            height: image.height,
+            left: [0, 247, 248, 347, 348, 547, 548, 745].map((y) => pixel(10, y)),
+            right: [0, 247, 248, 547, 548, 745].map((y) => pixel(735, y)),
+            mark: pixel(68, 68),
+            extra: image.height / scale > 746 ? [pixel(10, 780), pixel(10, 950)] : [],
+          };
+        },
+        { src: `data:image/png;base64,${bytes.toString('base64')}`, scale: nested ? 2 : 1 },
+      );
+      expect(pixels.width).toBe(746 * (nested ? 2 : 1));
+      expect(pixels.height).toBe((nested ? 746 : 1086) * (nested ? 2 : 1));
+      expect(pixels.left).toEqual([
+        [255, 255, 255],
+        [255, 255, 255],
+        [255, 255, 255],
+        [255, 255, 255],
+        [128, 192, 255],
+        [128, 192, 255],
+        [128, 192, 255],
+        [128, 192, 255],
+      ]);
+      expect(pixels.right).toEqual(Array(6).fill([255, 128, 64]));
+      expect(pixels.mark[2]!).toBeGreaterThan(pixels.mark[0]!);
+      if (!nested)
+        expect(pixels.extra).toEqual([
+          [208, 128, 255],
+          [242, 241, 237],
+        ]);
+      await assertRestored();
+    } finally {
+      await context.close();
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+}

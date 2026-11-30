@@ -23,8 +23,10 @@ export type Annotation = {
   size: number;
   orientation?: 'horizontal' | 'vertical';
   element?: ElementInfo;
+  anchor?: { selector: string; origin: Point };
   delta?: Point;
 };
+export type AnnotationSnapshot = Annotation & { clip?: Bounds };
 export type Session = {
   version: 1;
   groups: Group[];
@@ -132,6 +134,11 @@ export function isSession(value: unknown): value is Session {
           (typeof a.element.selector === 'string' &&
             typeof a.element.tag === 'string' &&
             typeof a.element.text === 'string')) &&
+        (!a.anchor ||
+          (typeof a.anchor.selector === 'string' &&
+            a.anchor.origin &&
+            Number.isFinite(a.anchor.origin.x) &&
+            Number.isFinite(a.anchor.origin.y))) &&
         (!a.delta || (Number.isFinite(a.delta.x) && Number.isFinite(a.delta.y))),
     )
   );
